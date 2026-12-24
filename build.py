@@ -26,7 +26,7 @@ import sys
 import zipfile
 
 # 参与构建的平台（每个平台对应一个 variants 子目录）
-AGENTS = ["qwen", "workbuddy", "claude", "codex"]
+AGENTS = ["qwen", "workbuddy", "grok"]
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC_DIR = os.path.join(REPO_ROOT, "src")

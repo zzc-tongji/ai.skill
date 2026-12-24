@@ -27,7 +27,7 @@ skill/
 └── .gitignore
 ```
 
-支持的跨平台 Agent：`qwen` / `workbuddy` / `claude` / `codex`。
+支持的跨平台 Agent：`qwen` / `workbuddy` / `grok`。
 
 ## 用法
 
@@ -98,7 +98,7 @@ git add . && git commit -m "add(jimeng): <skill>"
 
 - 头文件只含 YAML frontmatter（`---` 包裹），`build.py` 会把它拼到正文前面。
 - 通用字段：`name`（= skill id）、`description`（一句话，**含触发词**）。
-- 各平台可能有额外字段（如 WorkBuddy/Claude 的触发规则、Qwen 的专属字段），
+- 各平台可能有额外字段（如 WorkBuddy 的触发规则、Grok 的 `when-to-use` 与 `user-invocable`、Qwen 的专属字段），
   按对应平台文档补充，**只在该平台的 head 文件里加**，不要污染通用正文。
 - **没有 head 文件的平台不会生成产物**（在 `--list` 里显示为 `-`）。要启用某平台，就给它补一个 head。
 
