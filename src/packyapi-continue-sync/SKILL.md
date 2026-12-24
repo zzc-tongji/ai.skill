@@ -3,7 +3,7 @@
 
 从 PackyAPI 模型广场抓取分组与模型价格，按口径筛选后完成两件事：
 
-1. **更新 Continue 配置**：改写 `~/.continue/config.yaml`——只改动 `models:` 段内 `# >>> packyapi-continue-sync:begin` 与 `:end` 注释标记之间的**设定区域**，区外内容一律不动；区域不存在则新建（若存在旧版脚本生成的 PackyAPI 分组块，一次性并入区域）；模型命名为 `分组.模型名`，密钥以 `${{ secrets.PACKYAPI_<分组大写> }}` 引用
+1. **更新 Continue 配置**：改写 `~/.continue/config.yaml` 的 `models:` 段——**name 以 `packyapi.` 开头的条目视为本 skill 托管**，更新时全部清空并在原位置重建，其余条目与文件其余内容一律不动（无托管条目则追加到段末，无 `models:` 段则新建）；模型命名为 `packyapi.分组.模型名`，密钥以 `${{ secrets.PACKYAPI_<分组大写> }}` 引用
 2. **生成价格表**：写入 `~/.continue/packyapi.price.md`，格式见下方「价格表模板」
 
 > 下文所有 `~/.continue/...` 路径在 Windows 上即 `%USERPROFILE%\.continue\...`。
@@ -87,10 +87,11 @@ python scripts/sync_packyapi.py --groups codex-sale,cc --md 价格表.md
 ## 生成物格式
 
 - 价格表：按「价格表模板」生成
-- config.yaml：只改动 `models:` 段内 begin/end 标记之间的设定区域，区外条目与文件其余部分原样保留；区域内分组注释含倍率与说明，组内注释「从便宜到贵」
+- config.yaml：托管条目靠 `packyapi.` 名称前缀识别（**不要用注释做标记——Continue 会自动格式化配置并删除注释，注释活不过一次格式化**）；脚本输出紧凑 YAML，被 Continue 重排成块列表也无需在意，下次更新按前缀匹配照样能找到
 
 ## 注意事项
 
+- **OpenAI 协议条目必须带 `useResponsesApi: false`**：Continue 2.x 对 openai provider 的 gpt-5+ 模型默认走 Responses API，且该路径请求体无条件携带 `temperature`（默认 0.5）——OpenAI 推理系模型不接受该参数，中转站直接报 `Unsupported parameter: temperature`。关掉后回退 chat/completions，由中转站按模型能力剔除该参数。此字段是 config schema 的合法字段，Continue 格式化时会保留
 - 未计入价格：高峰时段上浮（工作日 09:00–12:00 / 14:00–18:00 Asia/Shanghai）、`quota_type=1` 按次计费模型、`:1h` 限时变体倍率
 - `catalog_version` 变化表示站点更新过数据，重跑即可刷新
 - 写完 config.yaml 后需 VSCode Reload Window 生效；若某分组令牌缺失，对应模型会 401——提醒用户自行检查 `.env`（勿代读代改），确认 `PACKYAPI_*` 值存在且无多余空格

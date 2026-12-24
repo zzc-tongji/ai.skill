@@ -3,8 +3,10 @@
 """PackyAPI 模型广场 → 筛选 → 同步 Continue 配置 + 生成价格表 md。
 
 流程：抓取 /api/pricing（静态，无需浏览器）→ 按口径筛选 →
-1) 替换 ~/.continue/config.yaml 的 models 段（模型名 = 分组.模型名），其余内容原样保留
-2) 生成价格表 markdown（# PackyCode 标题 + 单张表，第一列为 分组.模型），
+1) 更新 ~/.continue/config.yaml 的 models 段：name 以 packyapi. 开头的条目视为
+   本脚本托管，更新时全部清空并在原位置重建（模型名 = packyapi.分组.模型名）；
+   其余条目与文件其余内容原样保留
+2) 生成价格表 markdown（# PackyAPI 标题 + 单张表，第一列为 分组.模型），
    默认写入 ~/.continue/packyapi.price.md
 
 默认只预览不落盘；确认后加 --write 写入。仅用标准库。可调参数集中在下方 CONFIG 区。
@@ -43,6 +45,11 @@ EXCLUDE_SUBSTRINGS = ("image", "codex-auto-review")
 ENV_KEY_PREFIX = "PACKYAPI_"
 
 PRICE_UNIT = 2.0  # new-api 标准：1 倍率 = $2 / 百万 token（输入价基数）
+
+# 托管条目识别前缀：models 段内 name 以此开头的条目视为本脚本维护，
+# 更新时清空重建；其余条目一律不动。
+# 注意：Continue 会自动格式化配置并删除注释，注释标记无法存活，故只能靠名称前缀识别。
+MODEL_NAME_PREFIX = "packyapi."
 # ====================================================================
 
 BROWSER_HEADERS = {
@@ -141,73 +148,94 @@ def render_price_table(raw: dict, picked: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-# 设定区域标记（只改动这对标记之间的内容，区外一律不动）
-ZONE_BEGIN_TOKEN = "# >>> packyapi-continue-sync:begin"
-ZONE_END_TOKEN = "# >>> packyapi-continue-sync:end"
-# 旧版脚本生成的分组注释前缀（迁移用：无区域标记但存在旧生成块时并入区域）
-LEGACY_TOKEN = "  # ===== PackyAPI"
+# 托管条目 name 行解析（允许引号包裹的值）
+NAME_LINE_RE = re.compile(r"^\s*- name:\s*(.+?)\s*$")
 
 
-def render_zone(raw: dict, picked: dict) -> list:
-    """生成设定区域内容（不含 models: 头），首行为 begin 标记、末行为 end 标记。"""
-    gr, ug = raw["group_ratio"], raw["usable_group"]
-    lines = [f"  {ZONE_BEGIN_TOKEN} 本区域由 sync_packyapi.py 自动维护，区外内容不受影响"]
+def _entry_name(line: str):
+    """若该行是 models 段内某个条目的 name 行，返回去引号后的名称；否则 None。"""
+    m = NAME_LINE_RE.match(line)
+    if not m:
+        return None
+    return m.group(1).strip().strip("\"'")
+
+
+def render_entries(raw: dict, picked: dict) -> list:
+    """生成托管条目（name = packyapi.分组.模型名），不含 models: 头。
+    不生成任何注释——Continue 会自动格式化并删除注释，写了也留不住。"""
+    lines = []
     for g in picked:
         provider = group_provider(g)
         base = API_BASE_OPENAI if provider == "openai" else API_BASE_ANTHROPIC
-        ratio = gr.get(g, "?")
-        desc = (ug.get(g) or "").strip()
-        title = f"PackyAPI · {g} · 倍率 {ratio} · 从便宜到贵"
-        if desc:
-            title = f"PackyAPI · {g} · {desc} · 倍率 {ratio} · 从便宜到贵"
-        lines.append(f"  # ===== {title} =====")
         for m in picked[g]:
             lines += [
-                f"  - name: {g}.{m['model_name']}",
+                f"  - name: {MODEL_NAME_PREFIX}{g}.{m['model_name']}",
                 f"    provider: {provider}",
                 f"    model: {m['model_name']}",
                 f"    apiKey: ${{{{ secrets.{env_key_name(g)} }}}}",
                 f"    apiBase: {base}",
+            ]
+            if provider == "openai":
+                # Continue 2.x 对 openai provider 的 gpt-5+ 模型默认走 Responses API，
+                # 且该路径的请求体无条件携带 temperature（默认 0.5）——
+                # OpenAI 推理系模型不接受该参数，PackyAPI 直接报
+                # "Unsupported parameter: temperature"。关掉 Responses API 回退
+                # chat/completions，由中转站按模型能力剔除该参数。
+                lines.append("    useResponsesApi: false")
+            lines += [
                 "    roles: [chat, edit, apply]",
                 "    capabilities: [tool_use]",
                 "",
             ]
-    lines.append(f"  {ZONE_END_TOKEN}")
     return lines
 
 
-def splice_models(existing: str, zone_lines: list) -> str:
-    """在现有配置中维护设定区域：
-    - 区域已存在 → 只替换 begin/end 标记之间的内容，区外条目原样保留
-    - 无区域但有旧版生成的 PackyAPI 分组块 → 整体并入新区域（一次性迁移）
-    - 无区域也无旧生成块 → 在 models: 段末尾新建区域，现有条目全部保留
-    - 没有 models: 段 → 新建 models: 段并写入区域
-    models: 段之外的内容一律不动。
+def splice_models(existing: str, entry_lines: list) -> str:
+    """按名称前缀维护托管条目（models 段之外的内容一律不动）：
+    - 删除 models: 段内所有 name 以 packyapi. 开头的条目
+    - 新条目插在原首个托管条目的位置；无托管条目则追加到段末
+    - 其余条目（含注释等杂项行）原样保留
+    - 没有 models: 段 → 新建 models: 段并写入
     """
     lines = existing.splitlines()
     start = next((i for i, l in enumerate(lines) if l.rstrip() == "models:"), None)
     if start is None:
-        out = lines + ["", "models:"] + zone_lines
-        return "\n".join(out) + "\n"
+        out = lines + ["", "models:"] + entry_lines
+        return "\n".join(out).rstrip("\n") + "\n"
     # models 段终止于下一个顶层键（非缩进非空行）
     end = len(lines)
     for j in range(start + 1, len(lines)):
         if lines[j].strip() and not lines[j].startswith((" ", "\t")):
             end = j
             break
+    # 把 models 段切成块：每块以某个条目的 name 行开始，持续到下一个 name 行或段尾
     sec = lines[start + 1:end]
-    b = next((i for i, l in enumerate(sec) if l.strip().startswith(ZONE_BEGIN_TOKEN)), None)
-    e = next((i for i, l in enumerate(sec) if l.strip().startswith(ZONE_END_TOKEN)), None)
-    if b is not None and e is not None:
-        new_sec = sec[:b] + zone_lines + sec[e + 1:]
-    elif any(l.startswith(LEGACY_TOKEN) for l in sec):
-        new_sec = zone_lines  # 迁移：旧生成块整体并入区域
+    pre, blocks = [], []
+    for l in sec:
+        if _entry_name(l) is not None:
+            blocks.append([l])
+        elif blocks:
+            blocks[-1].append(l)
+        else:
+            pre.append(l)
+    managed = [i for i, b in enumerate(blocks)
+               if _entry_name(b[0]).startswith(MODEL_NAME_PREFIX)]
+    if managed:
+        first = managed[0]
+        # 插入位置 = 首个托管块之前保留的块数
+        insert_at = sum(1 for i, b in enumerate(blocks)
+                        if i < first and i not in set(managed))
     else:
-        new_sec = (sec + [""] if sec and sec[-1].strip() else sec) + zone_lines
+        insert_at = len(blocks)
+    kept = [b for i, b in enumerate(blocks) if i not in set(managed)]
+    kept = kept[:insert_at] + [list(entry_lines)] + kept[insert_at:]
+    new_sec = list(pre)
+    for b in kept:
+        new_sec += b
     out = lines[:start + 1] + new_sec
     if end < len(lines):
         out += [""] + lines[end:]
-    return "\n".join(out) + "\n"
+    return "\n".join(out).rstrip("\n") + "\n"
 
 
 def main():
@@ -244,11 +272,11 @@ def main():
 
     md_content = render_price_table(raw, picked)
     cfg_path = Path(args.config)
-    zone_lines = render_zone(raw, picked)
+    entry_lines = render_entries(raw, picked)
     existing = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
-    cfg_content = (splice_models(existing, zone_lines) if existing
+    cfg_content = (splice_models(existing, entry_lines) if existing
                    else "name: Main Config\nversion: 1.0.0\nschema: v1\n\nmodels:\n"
-                        + "\n".join(zone_lines))
+                        + "\n".join(entry_lines))
 
     # 默认只预览；--write 才落盘
     print("\n===== 价格表 =====")
